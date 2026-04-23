@@ -44,7 +44,24 @@ def load_jigsaw(csv_path: str, sample_size: int = None) -> tuple[list[str], list
     Columns expected: 'comment_text', 'toxic' (binary 0/1).
     If multi-label columns exist, we derive binary toxic label.
     """
-    df = pd.read_csv(csv_path)
+    # Jigsaw CSV: properly quoted but may contain embedded newlines and
+    # unescaped quotes in comment text. Use Python's csv module directly
+    # for maximum robustness — skips rows with wrong field count silently.
+    import csv as _csv
+    rows = []
+    with open(csv_path, encoding="latin-1", errors="replace", newline="") as f:
+        reader = _csv.reader(f)
+        header = next(reader)
+        for row in reader:
+            if len(row) == len(header):
+                rows.append(row)
+    df = pd.DataFrame(rows, columns=header)
+
+    # All columns come in as strings from csv.reader — convert label columns to numeric
+    label_cols_all = ["toxic", "severe_toxic", "obscene", "threat", "insult", "identity_hate"]
+    for col in label_cols_all:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
 
     # Handle both binary and multi-label Jigsaw formats
     if "toxic" in df.columns:
@@ -284,7 +301,7 @@ class ToxicityClassifier:
 
 def train_model(
     jigsaw_csv: str = None,
-    sample_size: int = 20000,
+    sample_size: int = 10000,
     max_tfidf_features: int = 10000,
     C: float = 1.0,
 ) -> ToxicityClassifier:

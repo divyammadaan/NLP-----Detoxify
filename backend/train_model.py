@@ -17,7 +17,7 @@ from model import train_model
 def main():
     parser = argparse.ArgumentParser(description="Train ToxiClear toxicity classifier")
     parser.add_argument("csv", nargs="?", default=None, help="Path to Jigsaw CSV")
-    parser.add_argument("--sample", type=int, default=20000, help="Max training samples")
+    parser.add_argument("--sample", type=int, default=10000, help="Max training samples")
     parser.add_argument("--features", type=int, default=10000, help="Max TF-IDF features")
     parser.add_argument("--C", type=float, default=1.0, help="LR regularization (higher=less reg)")
     args = parser.parse_args()

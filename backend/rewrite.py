@@ -1,9 +1,16 @@
 """
 rewrite.py
 ----------
-Rule-based text rewriting engine — NO transformers, NO pretrained APIs.
+Hybrid text rewriting engine.
 
-Strategy (hybrid):
+Supports two modes:
+  - "t5"         : Fine-tuned T5 model (preferred, higher quality)
+  - "rule_based" : Classical rule-based engine (fast, no ML dependencies)
+
+The T5 mode is used by default when the model is loaded.
+Falls back to rule_based automatically if T5 is unavailable or fails.
+
+Rule-based strategy:
   1. Dictionary replacement: toxic word → neutral synonym
   2. Pattern-based rewriting: regex rules for common toxic structures
   3. POS-based template rewriting: use POS tags to restructure sentences
@@ -13,8 +20,11 @@ Strategy (hybrid):
 Goal: preserve meaning, reduce toxicity, maintain grammatical correctness.
 """
 
+import logging
 import re
 from preprocessing import preprocess
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 1. Toxic → Neutral word dictionary
@@ -286,27 +296,69 @@ def normalize_repeated_chars(text: str) -> tuple[str, list[str]]:
 
 class TextRewriter:
     """
-    Hybrid rule-based text rewriting engine.
-    Applies transformations in order:
-      1. ParaDetox phrase mappings (longest match first)
-      2. Pattern-based regex rules
-      3. Word-level dictionary replacement
-      4. ALL CAPS normalization
-      5. Repeated character normalization
+    Hybrid text rewriting engine supporting two modes:
+
+    mode="t5"         — Uses fine-tuned T5 model for high-quality detoxification.
+                        Falls back to rule_based if T5 is unavailable or errors.
+    mode="rule_based" — Classical rule-based pipeline (ParaDetox mappings,
+                        regex patterns, word dictionary, POS templates).
+
+    Default mode is "t5" when the model is loaded, otherwise "rule_based".
     """
 
-    def rewrite(self, text: str) -> dict:
+    def rewrite(self, text: str, mode: str = "t5", toxic_words: list[str] | None = None) -> dict:
         """
         Rewrite toxic text to neutral form.
+
+        Parameters
+        ----------
+        text : str
+            Input text to rewrite.
+        mode : str
+            "t5"         — use fine-tuned T5 model (falls back to rule_based on failure)
+            "rule_based" — use classical rule-based pipeline only
+        toxic_words : list[str] | None
+            Top toxic words from the classifier explanation.
+            Passed to T5 as a hint prefix when USE_PIPELINE_AWARE_T5=True.
 
         Returns
         -------
         {
             "original": str,
             "rewritten": str,
-            "changes": [str],   # list of transformations applied
+            "t5_input": str | None,   # set only when T5 ran
+            "changes": [str],
             "toxicity_reduced": bool,
+            "mode_used": str,
         }
+        """
+        # ---- T5 path ----
+        if mode == "t5":
+            try:
+                from t5_model import rewrite_with_t5_aware, t5_loaded
+                if t5_loaded():
+                    # toxic_words may be passed in via rewrite_with_pos(); default None here
+                    t5_result = rewrite_with_t5_aware(text, toxic_words=toxic_words)
+                    return {
+                        "original": text,
+                        "rewritten": t5_result["rewritten"],
+                        "t5_input": t5_result["t5_input"],
+                        "changes": ["[t5] Detoxified using fine-tuned T5 model"],
+                        "toxicity_reduced": t5_result["rewritten"].strip() != text.strip(),
+                        "mode_used": "t5",
+                    }
+                else:
+                    logger.info("T5 not loaded, falling back to rule_based.")
+            except Exception as e:
+                logger.warning(f"T5 rewrite failed ({e}), falling back to rule_based.")
+
+        # ---- Rule-based path ----
+        return self._rule_based_rewrite(text)
+
+    def _rule_based_rewrite(self, text: str) -> dict:
+        """
+        Classical rule-based rewriting pipeline.
+        Called directly when mode="rule_based" or as T5 fallback.
         """
         changes: list[str] = []
         current = text
@@ -339,6 +391,8 @@ class TextRewriter:
             "rewritten": current,
             "changes": changes,
             "toxicity_reduced": len(changes) > 0,
+            "mode_used": "rule_based",
+            "t5_input": None,   # not applicable for rule-based path
         }
 
     def _apply_paradetox(self, text: str) -> tuple[str, list[str]]:
@@ -381,16 +435,27 @@ class TextRewriter:
                 changes.append(f"[word] '{toxic_word}' → '{neutral_word}' ({explanation})")
         return text, changes
 
-    def rewrite_with_pos(self, text: str) -> dict:
+    def rewrite_with_pos(self, text: str, mode: str = "t5", toxic_words: list[str] | None = None) -> dict:
         """
-        POS-aware rewriting: uses POS tags to apply template-based transformations.
-        Supplements the rule-based rewriter for sentences not caught by patterns.
-        """
-        result = self.rewrite(text)
-        p = preprocess(text)
+        Rewrite text with optional POS-based template fallback.
 
-        # If no changes were made, try POS-based template
-        if not result["changes"]:
+        For T5 mode: runs pipeline-aware T5 (toxic_words forwarded as hint).
+        For rule_based mode: runs rule pipeline, then tries POS template
+        if no rules matched.
+
+        Parameters
+        ----------
+        mode : str
+            "t5" or "rule_based"
+        toxic_words : list[str] | None
+            Toxic words from classifier explanation — forwarded to T5 hint prefix.
+        """
+        result = self.rewrite(text, mode=mode, toxic_words=toxic_words)
+
+        # POS template fallback only makes sense for rule_based mode
+        # (T5 already handles these cases natively)
+        if result["mode_used"] == "rule_based" and not result["changes"]:
+            p = preprocess(text)
             pos_rewrite = self._pos_template_rewrite(p)
             if pos_rewrite:
                 result["rewritten"] = pos_rewrite
@@ -435,22 +500,34 @@ class TextRewriter:
 # Semantic similarity evaluation (cosine on TF-IDF)
 # ---------------------------------------------------------------------------
 
-def semantic_similarity(text1: str, text2: str) -> float:
+def compute_similarity(text1: str, text2: str) -> float:
     """
     Compute cosine similarity between two texts using TF-IDF vectors.
-    Used to evaluate how well meaning is preserved after rewriting.
-    WHY: We want rewritten text to be semantically close to original.
+
+    Used as the primary evaluation metric for meaning preservation after
+    rewriting. A score of 1.0 means identical content; 0.0 means no overlap.
+
+    WHY TF-IDF cosine: lightweight, no extra dependencies, interpretable,
+    and well-suited for short texts where word overlap is the key signal.
+
+    Returns
+    -------
+    float in [0.0, 1.0], rounded to 4 decimal places.
     """
     from sklearn.feature_extraction.text import TfidfVectorizer
-    from sklearn.metrics.pairwise import cosine_similarity
+    from sklearn.metrics.pairwise import cosine_similarity as _cosine
 
     vectorizer = TfidfVectorizer()
     try:
         tfidf = vectorizer.fit_transform([text1, text2])
-        sim = cosine_similarity(tfidf[0], tfidf[1])[0][0]
+        sim = _cosine(tfidf[0], tfidf[1])[0][0]
         return round(float(sim), 4)
     except Exception:
         return 0.0
+
+
+# Backward-compatibility alias (used by existing callers in app.py / evaluate.py)
+semantic_similarity = compute_similarity
 
 
 if __name__ == "__main__":

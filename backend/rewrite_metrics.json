@@ -1,0 +1,70 @@
+{
+  "config": {
+    "samples": 30,
+    "detox_threshold": 0.5
+  },
+  "metrics": {
+    "T5 + Pipeline": {
+      "accuracy": 0.6,
+      "precision": 1.0,
+      "recall": 0.6,
+      "f1": 0.75,
+      "roc_auc": 0.0089,
+      "avg_output_score": 0.4945,
+      "toxic_detox_rate": 0.2,
+      "clean_preserve_rate": 1.0
+    },
+    "T5 Alone": {
+      "accuracy": 0.5,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1": 0.6667,
+      "roc_auc": 0.0,
+      "avg_output_score": 0.5167,
+      "toxic_detox_rate": 0.0,
+      "clean_preserve_rate": 1.0
+    },
+    "Rule-Based": {
+      "accuracy": 0.5667,
+      "precision": 1.0,
+      "recall": 0.5667,
+      "f1": 0.7234,
+      "roc_auc": 0.0267,
+      "avg_output_score": 0.4873,
+      "toxic_detox_rate": 0.1333,
+      "clean_preserve_rate": 1.0
+    }
+  },
+  "confusion_matrices": {
+    "T5 + Pipeline": [
+      [
+        18,
+        12
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "T5 Alone": [
+      [
+        15,
+        15
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "Rule-Based": [
+      [
+        17,
+        13
+      ],
+      [
+        0,
+        0
+      ]
+    ]
+  }
+}

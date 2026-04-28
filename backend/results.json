@@ -1,0 +1,34 @@
+{
+  "config": {
+    "total_samples": 100,
+    "toxic_samples": 50,
+    "clean_samples": 50,
+    "evaluation_time_seconds": 1329.9
+  },
+  "results": {
+    "T5 + Pipeline": {
+      "toxicity_reduction": 0.1649,
+      "semantic_similarity": 0.7544,
+      "clean_text_preservation": 94.0,
+      "edit_rate": 44.0,
+      "n_toxic_evaluated": 50,
+      "n_clean_evaluated": 50
+    },
+    "T5 Alone": {
+      "toxicity_reduction": 0.1702,
+      "semantic_similarity": 0.7175,
+      "clean_text_preservation": 16.0,
+      "edit_rate": 90.0,
+      "n_toxic_evaluated": 50,
+      "n_clean_evaluated": 50
+    },
+    "Rule-Based": {
+      "toxicity_reduction": 0.0922,
+      "semantic_similarity": 0.8958,
+      "clean_text_preservation": 98.0,
+      "edit_rate": 38.0,
+      "n_toxic_evaluated": 50,
+      "n_clean_evaluated": 50
+    }
+  }
+}

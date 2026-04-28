@@ -109,14 +109,17 @@ def rewrite_with_t5(text: str) -> str:
         raise RuntimeError("T5 model is not loaded. Call load_t5_model() first.")
 
     # Import config here to avoid circular imports at module load time
-    from config import T5_NUM_BEAMS, T5_MAX_LENGTH, T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE
+    from config import (T5_NUM_BEAMS, T5_MAX_LENGTH, T5_MAX_INPUT_LENGTH,
+                        T5_NO_REPEAT_NGRAM_SIZE, T5_REPETITION_PENALTY,
+                        T5_PLAIN_PREFIX)
 
     try:
         import torch
 
-        input_text = "detoxify: " + text.strip()
+        input_text = T5_PLAIN_PREFIX + text.strip()
         return _run_generation(input_text, T5_NUM_BEAMS, T5_MAX_LENGTH,
-                               T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE)
+                               T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE,
+                               T5_REPETITION_PENALTY)
 
     except Exception as e:
         logger.error(f"T5 inference failed: {e}")
@@ -131,15 +134,20 @@ def build_t5_input(text: str, toxic_words: Optional[list[str]] = None) -> str:
     """
     Construct the T5 input string.
 
-    When toxic_words are provided (from the classifier's explanation layer),
-    they are injected as a structured hint prefix:
-        "detoxify: [TOXIC=word1,word2,...] <text>"
+    Two prompt styles controlled by USE_STRONG_PROMPT in config.py:
 
-    This bridges the classical NLP explanation with the neural rewriter,
-    giving T5 explicit guidance about which tokens to neutralise.
+    Strong prompt (USE_STRONG_PROMPT=True):
+        With toxic words:
+            "rewrite politely and remove offensive language: remove these
+             offensive words: word1, word2. <text>"
+        Without toxic words:
+            "rewrite politely and remove offensive language: <text>"
 
-    When no toxic words are available, falls back to the plain prefix:
-        "detoxify: <text>"
+    Compact prompt (USE_STRONG_PROMPT=False):
+        With toxic words:
+            "detoxify: [TOXIC=word1,word2] <text>"
+        Without toxic words:
+            "detoxify: <text>"
 
     Parameters
     ----------
@@ -147,24 +155,36 @@ def build_t5_input(text: str, toxic_words: Optional[list[str]] = None) -> str:
         The original toxic text.
     toxic_words : list[str] | None
         Top toxic words extracted from the classifier explanation.
-        Pass None or [] to use the plain prefix (ablation baseline).
 
     Returns
     -------
-    str
-        The fully constructed T5 input string.
+    str — the fully constructed T5 input string.
     """
-    from config import MAX_TOXIC_WORDS
+    from config import (MAX_TOXIC_WORDS, USE_STRONG_PROMPT,
+                        T5_PLAIN_PREFIX, T5_STRONG_PREFIX)
 
+    # Sanitise toxic words
+    cleaned_words = []
     if toxic_words:
-        # Sanitise: lowercase, strip whitespace, drop empty strings, cap count
-        cleaned = [w.strip().lower() for w in toxic_words if w.strip()][:MAX_TOXIC_WORDS]
-        if cleaned:
-            hint = ",".join(cleaned)
-            return f"detoxify: [TOXIC={hint}] {text.strip()}"
+        cleaned_words = [w.strip().lower() for w in toxic_words
+                         if w.strip()][:MAX_TOXIC_WORDS]
 
-    # Fallback: plain prefix (also used when USE_PIPELINE_AWARE_T5=False)
-    return f"detoxify: {text.strip()}"
+    if USE_STRONG_PROMPT:
+        # Natural-language instruction — more explicit for the model
+        if cleaned_words:
+            word_list = ", ".join(cleaned_words)
+            return (f"{T5_STRONG_PREFIX}"
+                    f"remove these offensive words: {word_list}. "
+                    f"{text.strip()}")
+        else:
+            return f"{T5_STRONG_PREFIX}{text.strip()}"
+    else:
+        # Original compact prefix
+        if cleaned_words:
+            hint = ",".join(cleaned_words)
+            return f"{T5_PLAIN_PREFIX}[TOXIC={hint}] {text.strip()}"
+        else:
+            return f"{T5_PLAIN_PREFIX}{text.strip()}"
 
 
 def rewrite_with_t5_aware(
@@ -195,7 +215,8 @@ def rewrite_with_t5_aware(
         raise RuntimeError("T5 model is not loaded. Call load_t5_model() first.")
 
     from config import (USE_PIPELINE_AWARE_T5, T5_NUM_BEAMS, T5_MAX_LENGTH,
-                        T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE)
+                        T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE,
+                        T5_REPETITION_PENALTY)
 
     try:
         import torch
@@ -207,6 +228,7 @@ def rewrite_with_t5_aware(
         rewritten = _run_generation(
             t5_input, T5_NUM_BEAMS, T5_MAX_LENGTH,
             T5_MAX_INPUT_LENGTH, T5_NO_REPEAT_NGRAM_SIZE,
+            T5_REPETITION_PENALTY,
         )
 
         return {
@@ -230,6 +252,7 @@ def _run_generation(
     max_length: int,
     max_input_length: int,
     no_repeat_ngram_size: int,
+    repetition_penalty: float = 1.0,
 ) -> str:
     """
     Tokenise input_text, run beam-search generation, decode and return output.
@@ -253,6 +276,7 @@ def _run_generation(
             max_length=max_length,
             early_stopping=True,
             no_repeat_ngram_size=no_repeat_ngram_size,
+            repetition_penalty=repetition_penalty,
         )
 
     return _tokenizer.decode(output_ids[0], skip_special_tokens=True).strip()
